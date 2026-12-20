@@ -1,74 +1,47 @@
-name: Pulse Android APK Build V3
-
+name: Build Pulse Android from source ZIP
 on:
   workflow_dispatch:
   push:
     branches: [main, master]
-
 permissions:
   contents: read
-
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 40
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Check Android SDK
-        run: |
-          echo "Android SDK: $ANDROID_HOME"
-          ls "$ANDROID_HOME/platforms"
-          ls "$ANDROID_HOME/build-tools"
-          if [ ! -d "$ANDROID_HOME/platforms/android-36" ]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
-          fi
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-          cache-disabled: true
-
-      - name: Extract Pulse project
+      - name: Extract and build source (retries if Maven Central rate-limits)
         run: |
-          ZIP=$(find . -maxdepth 2 -type f -iname "PulseAndroid*.zip" -print -quit)
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: Pulse Android ZIP not found"
-            exit 1
-          fi
+          # Prefer the "-fixed" ZIP if present, otherwise the newest PulseAndroid*.zip in the repo root
+          ZIP=$(ls PulseAndroid*-fixed.zip 2>/dev/null | tail -1 || true)
+          if [ -z "$ZIP" ]; then ZIP=$(ls PulseAndroid*.zip | sort -V | tail -1); fi
+          echo "Using $ZIP"
           unzip -t "$ZIP"
-          mkdir -p "$RUNNER_TEMP/pulse"
-          unzip -o "$ZIP" -d "$RUNNER_TEMP/pulse"
-          SETTINGS=$(find "$RUNNER_TEMP/pulse" -type f -name "settings.gradle.kts" -print -quit)
-          if [ -z "$SETTINGS" ]; then
-            echo "ERROR: Gradle project not found"
-            exit 1
-          fi
-          PROJECT_DIR=$(dirname "$SETTINGS")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project found at $PROJECT_DIR"
-
-      - name: Build Pulse APK
-        run: |
-          gradle -p "$PROJECT_DIR" :app:assembleDebug --no-daemon --stacktrace
-
-      - name: Prepare APK
-        run: |
-          mkdir -p output
-          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" output/Pulse.apk
-
-      - name: Downloadable Pulse APK
-        uses: actions/upload-artifact@v4
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/pulse"
+          for attempt in 1 2 3 4; do
+            if gradle --no-daemon \
+                -Dorg.gradle.internal.repository.max.retries=6 \
+                -Dorg.gradle.internal.repository.initial.backoff=2000 \
+                -p "$RUNNER_TEMP/pulse/PulseAndroid" :app:assembleDebug; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed. Waiting before trying again."
+            sleep $((attempt * 45))
+          done
+          echo "Build failed after 4 attempts"
+          exit 1
+      - uses: actions/upload-artifact@v4
         with:
-          name: Pulse-Android-APK
-          path: output/Pulse.apk
+          name: Pulse-debug-apk
+          path: ${{ runner.temp }}/pulse/PulseAndroid/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
