@@ -27,9 +27,9 @@ jobs:
           gradle-version: '8.11.1'
       - name: Extract and build source (retries if Maven Central rate-limits)
         run: |
-          # Prefer the "-fixed" ZIP if present, otherwise the newest PulseAndroid*.zip in the repo root
-          ZIP=$(ls PulseAndroid*-fixed.zip 2>/dev/null | tail -1 || true)
-          if [ -z "$ZIP" ]; then ZIP=$(ls PulseAndroid*.zip | sort -V | tail -1); fi
+          # Use the highest-numbered PulseAndroid*.zip in the repo root
+          ZIP=$(ls PulseAndroid*.zip | sort -V | tail -1)
+
           echo "Using $ZIP"
           unzip -t "$ZIP"
           unzip -q "$ZIP" -d "$RUNNER_TEMP/pulse"
